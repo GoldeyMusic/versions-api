@@ -248,6 +248,7 @@ router.post('/notify-plugin-first-seen', async (req, res) => {
     // échec ici ne bloque jamais la notif.
     let signedUpAt = null;
     let downloadInfo = null;
+    let portInfo = null;
     const admin = getAdminClient();
     if (admin) {
       try {
@@ -270,11 +271,33 @@ router.post('/notify-plugin-first-seen', async (req, res) => {
           const d = dls[0];
           const when = typeof d.created_at === 'string' ? d.created_at.slice(0, 16).replace('T', ' ') + ' UTC' : '';
           downloadInfo = `${d.platform === 'mac' ? 'macOS' : 'Windows'} · ${when}`;
-        } else {
-          downloadInfo = 'Aucun téléchargement loggé (installé avant le gate, ou binaire partagé)';
         }
       } catch (e) {
         console.warn('[internal/notify-plugin-first-seen] downloads lookup failed:', e.message);
+      }
+      // Archipel Port installe aussi le plugin, sans passer par le gate de
+      // téléchargement : ces installations sont dans port_install_events.
+      try {
+        const { data: inst } = await admin
+          .from('port_install_events')
+          .select('version, created_at')
+          .eq('user_id', userId)
+          .eq('product_id', 'versions-plugin')
+          .in('action', ['install', 'update', 'reinstall'])
+          .order('created_at', { ascending: false })
+          .limit(1);
+        if (Array.isArray(inst) && inst.length > 0) {
+          const i = inst[0];
+          const when = typeof i.created_at === 'string' ? i.created_at.slice(0, 16).replace('T', ' ') + ' UTC' : '';
+          portInfo = [i.version ? `v${i.version}` : null, when].filter(Boolean).join(' · ');
+        }
+      } catch (e) {
+        console.warn('[internal/notify-plugin-first-seen] port lookup failed:', e.message);
+      }
+      if (!downloadInfo) {
+        downloadInfo = portInfo
+          ? 'Aucun sur versions.studio (installé par Archipel Port)'
+          : 'Aucun téléchargement loggé (installé avant le gate, ou binaire partagé)';
       }
     }
 
@@ -290,6 +313,7 @@ router.post('/notify-plugin-first-seen', async (req, res) => {
           { label: 'Utilisateur', value: email || userId },
           { label: 'Première connexion', value: typeof firstSeen === 'string' ? firstSeen.slice(0, 16).replace('T', ' ') + ' UTC' : '—' },
           { label: 'Dernier téléchargement', value: downloadInfo },
+          { label: 'Installé via Archipel Port', value: portInfo },
           { label: 'Inscrit le', value: typeof signedUpAt === 'string' ? signedUpAt.slice(0, 10) : null },
           { label: 'User ID', value: userId },
         ],
